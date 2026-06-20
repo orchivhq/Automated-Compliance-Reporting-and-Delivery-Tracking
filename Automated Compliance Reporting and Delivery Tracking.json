@@ -1,0 +1,648 @@
+{
+  "name": "Automated Compliance Reporting and Delivery Tracking",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      },
+      "id": "3d1665d9-f1c4-46b6-a3e0-ca3dae638774",
+      "name": "Compliance Report Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        240,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1",
+              "name": "reportStartDate",
+              "value": "={{ $now.minus({ days: 1 }).startOf(\"day\").toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "2",
+              "name": "reportEndDate",
+              "value": "={{ $now.minus({ days: 1 }).endOf(\"day\").toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "3",
+              "name": "reportName",
+              "value": "={{ \"Compliance_Report_\" + $now.minus({ days: 1 }).toFormat(\"yyyy-MM-dd\") }}",
+              "type": "string"
+            },
+            {
+              "id": "4",
+              "name": "runId",
+              "value": "={{ $execution.id }}",
+              "type": "string"
+            },
+            {
+              "id": "5",
+              "name": "generatedTimestamp",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "acfd4b4b-a4cc-4bfe-853f-aa95af43c747",
+      "name": "Calculate Reporting Period",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        464,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT t.TransactionID, t.TransactionDate, t.Amount, t.Status, t.CustomerID, r.ReferenceCode, r.ReferenceType, e.ExceptionType, e.ExceptionDetails, c.ControlName, c.ControlResult, c.ControlTimestamp FROM Transactions t LEFT JOIN ReferenceData r ON t.ReferenceID = r.ReferenceID LEFT JOIN Exceptions e ON t.TransactionID = e.TransactionID LEFT JOIN ControlResults c ON t.TransactionID = c.TransactionID WHERE t.TransactionDate >= $1 AND t.TransactionDate <= $2 ORDER BY t.TransactionDate DESC",
+        "options": {
+          "queryReplacement": "={{ $json.reportStartDate }}, {{ $json.reportEndDate }}"
+        }
+      },
+      "id": "a4cac92b-69f1-449c-8406-b02eada46712",
+      "name": "Fetch Compliance Data",
+      "type": "n8n-nodes-base.microsoftSql",
+      "typeVersion": 1.1,
+      "position": [
+        688,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst validationResults = [];\nconst exceptions = [];\nlet passCount = 0;\nlet failCount = 0;\nlet warningCount = 0;\nlet reviewCount = 0;\n\nfor (const item of items) {\n  const record = item.json;\n  const issues = [];\n  \n  // Check for missing values\n  if (!record.TransactionID || !record.TransactionDate || !record.Amount) {\n    issues.push('Missing required fields');\n  }\n  \n  // Check for invalid status\n  const validStatuses = ['Completed', 'Pending', 'Cancelled'];\n  if (!validStatuses.includes(record.Status)) {\n    issues.push('Invalid status: ' + record.Status);\n  }\n  \n  // Check for amount threshold breach\n  if (record.Amount > 10000) {\n    issues.push('Amount exceeds threshold: ' + record.Amount);\n  }\n  \n  // Check for late records (more than 24 hours old)\n  const recordDate = new Date(record.TransactionDate);\n  const now = new Date();\n  const hoursDiff = (now - recordDate) / (1000 * 60 * 60);\n  if (hoursDiff > 24) {\n    issues.push('Late record: ' + hoursDiff.toFixed(2) + ' hours old');\n  }\n  \n  // Check for unmatched reference data\n  if (!record.ReferenceCode && record.ReferenceType) {\n    issues.push('Missing reference code for type: ' + record.ReferenceType);\n  }\n  \n  // Determine validation status\n  let validationStatus = 'Passed';\n  if (issues.length > 0) {\n    if (issues.some(i => i.includes('Missing required') || i.includes('Invalid status'))) {\n      validationStatus = 'Failed';\n      failCount++;\n    } else if (issues.some(i => i.includes('threshold'))) {\n      validationStatus = 'Requires Review';\n      reviewCount++;\n    } else {\n      validationStatus = 'Warning';\n      warningCount++;\n    }\n  } else {\n    passCount++;\n  }\n  \n  // Track exceptions\n  if (record.ExceptionType) {\n    exceptions.push({\n      TransactionID: record.TransactionID,\n      ExceptionType: record.ExceptionType,\n      ExceptionDetails: record.ExceptionDetails\n    });\n  }\n  \n  validationResults.push({\n    ...record,\n    validationStatus,\n    validationIssues: issues.join('; '),\n    issueCount: issues.length\n  });\n}\n\nreturn [{\n  json: {\n    validationResults,\n    exceptions,\n    summary: {\n      totalRecords: items.length,\n      passCount,\n      failCount,\n      warningCount,\n      reviewCount,\n      exceptionCount: exceptions.length\n    }\n  }\n}];"
+      },
+      "id": "99c39c38-b67c-4d9e-8622-a1d6e3526979",
+      "name": "Run Validation Checks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        912,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1",
+              "name": "overallStatus",
+              "value": "={{ $json.summary.failCount > 0 ? \"Failed\" : ($json.summary.reviewCount > 0 ? \"Requires Review\" : ($json.summary.warningCount > 0 ? \"Warning\" : \"Passed\")) }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "id": "7f0433b6-4f0e-4572-a163-e4098e88f856",
+      "name": "Determine Overall Status",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1136,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst reportMetadata = $('Calculate Reporting Period').item.json;\n\n// Prepare Report Summary worksheet\nconst summarySheet = [{\n  'Report Name': reportMetadata.reportName,\n  'Run ID': reportMetadata.runId,\n  'Generated': reportMetadata.generatedTimestamp,\n  'Period Start': reportMetadata.reportStartDate,\n  'Period End': reportMetadata.reportEndDate,\n  'Total Records': data.summary.totalRecords,\n  'Passed': data.summary.passCount,\n  'Failed': data.summary.failCount,\n  'Warnings': data.summary.warningCount,\n  'Requires Review': data.summary.reviewCount,\n  'Exceptions': data.summary.exceptionCount,\n  'Overall Status': data.overallStatus\n}];\n\n// Prepare Detailed Data worksheet\nconst detailedData = data.validationResults.map(r => ({\n  'Transaction ID': r.TransactionID,\n  'Date': r.TransactionDate,\n  'Amount': r.Amount,\n  'Status': r.Status,\n  'Customer ID': r.CustomerID,\n  'Reference Code': r.ReferenceCode,\n  'Reference Type': r.ReferenceType,\n  'Control Name': r.ControlName,\n  'Control Result': r.ControlResult,\n  'Validation Status': r.validationStatus,\n  'Issues': r.validationIssues\n}));\n\n// Prepare Exceptions worksheet\nconst exceptionsData = data.exceptions.map(e => ({\n  'Transaction ID': e.TransactionID,\n  'Exception Type': e.ExceptionType,\n  'Exception Details': e.ExceptionDetails\n}));\n\n// Prepare Validation Results worksheet\nconst validationData = data.validationResults\n  .filter(r => r.issueCount > 0)\n  .map(r => ({\n    'Transaction ID': r.TransactionID,\n    'Validation Status': r.validationStatus,\n    'Issues': r.validationIssues,\n    'Issue Count': r.issueCount\n  }));\n\nreturn [\n  { json: summarySheet[0], pairedItem: 0 },\n  ...detailedData.map((d, i) => ({ json: d, pairedItem: 0 })),\n  ...exceptionsData.map((e, i) => ({ json: e, pairedItem: 0 })),\n  ...validationData.map((v, i) => ({ json: v, pairedItem: 0 }))\n];"
+      },
+      "id": "b6754879-0a0d-407c-8cc8-58e95799257a",
+      "name": "Prepare Excel Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1360,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "options": {
+          "compression": true,
+          "fileName": "={{ $(\"Calculate Reporting Period\").item.json.reportName + \".xlsx\" }}",
+          "headerRow": true,
+          "sheetName": "Compliance Report"
+        }
+      },
+      "id": "019cc1f6-eb9b-4069-a446-61230782fd35",
+      "name": "Convert to Excel",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1584,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "site": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "fileName": "={{ $(\"Calculate Reporting Period\").item.json.reportName + \".xlsx\" }}",
+        "fileContents": "data",
+        "requestOptions": {}
+      },
+      "id": "920f4778-6bb5-4086-97e4-8bd80f30e827",
+      "name": "Upload to SharePoint",
+      "type": "n8n-nodes-base.microsoftSharePoint",
+      "typeVersion": 1,
+      "position": [
+        1808,
+        496
+      ],
+      "credentials": {
+        "microsoftSharePointOAuth2Api": {
+          "id": "4zrE2T9aq7ZH1op4",
+          "name": "Microsoft SharePoint OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $(\"Determine Overall Status\").item.json.overallStatus }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "Passed"
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Passed"
+            },
+            {
+              "conditions": {
+                "combinator": "or",
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $(\"Determine Overall Status\").item.json.overallStatus }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "Warning"
+                  },
+                  {
+                    "leftValue": "={{ $(\"Determine Overall Status\").item.json.overallStatus }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "Requires Review"
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Warning"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $(\"Determine Overall Status\").item.json.overallStatus }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "Failed"
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Failed"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "684ee9f3-c115-4a2a-a400-fb2ae50ad0be",
+      "name": "Route by Validation Status",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        2032,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "<__PLACEHOLDER_VALUE__compliance-team@company.com, operations@company.com__>",
+        "subject": "={{ \"✓ Compliance Report Passed - \" + $(\"Calculate Reporting Period\").item.json.reportName }}",
+        "message": "={{ \"<h2>Compliance Report - All Checks Passed</h2>\" +\n\"<p><strong>Report Period:</strong> \" + $(\"Calculate Reporting Period\").item.json.reportStartDate + \" to \" + $(\"Calculate Reporting Period\").item.json.reportEndDate + \"</p>\" +\n\"<p><strong>Total Records Processed:</strong> \" + $(\"Determine Overall Status\").item.json.summary.totalRecords + \"</p>\" +\n\"<p><strong>Validation Status:</strong> \" + $(\"Determine Overall Status\").item.json.summary.passCount + \" Passed</p>\" +\n\"<p><strong>SharePoint Link:</strong> <a href=\\\"\" + $json.webUrl + \"\\\">\" + $json.name + \"</a></p>\" +\n\"<p>All compliance checks have passed successfully. The detailed report is available in SharePoint.</p>\" }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "531da96c-d3be-46e9-a452-c78da4e811bc",
+      "name": "Email - Passed",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2256,
+        304
+      ],
+      "webhookId": "6616d7fd-8f71-421d-832b-43bcda85f40f",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "nWwUlM2BybHVtGCi",
+          "name": "Gmail OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1",
+              "name": "runId",
+              "value": "={{ $(\"Calculate Reporting Period\").item.json.runId }}",
+              "type": "string"
+            },
+            {
+              "id": "2",
+              "name": "reportName",
+              "value": "={{ $(\"Calculate Reporting Period\").item.json.reportName }}",
+              "type": "string"
+            },
+            {
+              "id": "3",
+              "name": "reportPeriodStart",
+              "value": "={{ $(\"Calculate Reporting Period\").item.json.reportStartDate }}",
+              "type": "string"
+            },
+            {
+              "id": "4",
+              "name": "reportPeriodEnd",
+              "value": "={{ $(\"Calculate Reporting Period\").item.json.reportEndDate }}",
+              "type": "string"
+            },
+            {
+              "id": "5",
+              "name": "recordsProcessed",
+              "value": "={{ $(\"Determine Overall Status\").item.json.summary.totalRecords }}",
+              "type": "number"
+            },
+            {
+              "id": "6",
+              "name": "validationPassed",
+              "value": "={{ $(\"Determine Overall Status\").item.json.summary.passCount }}",
+              "type": "number"
+            },
+            {
+              "id": "7",
+              "name": "validationFailed",
+              "value": "={{ $(\"Determine Overall Status\").item.json.summary.failCount }}",
+              "type": "number"
+            },
+            {
+              "id": "8",
+              "name": "validationWarnings",
+              "value": "={{ $(\"Determine Overall Status\").item.json.summary.warningCount }}",
+              "type": "number"
+            },
+            {
+              "id": "9",
+              "name": "validationReview",
+              "value": "={{ $(\"Determine Overall Status\").item.json.summary.reviewCount }}",
+              "type": "number"
+            },
+            {
+              "id": "10",
+              "name": "exceptionsFound",
+              "value": "={{ $(\"Determine Overall Status\").item.json.summary.exceptionCount }}",
+              "type": "number"
+            },
+            {
+              "id": "11",
+              "name": "overallStatus",
+              "value": "={{ $(\"Determine Overall Status\").item.json.overallStatus }}",
+              "type": "string"
+            },
+            {
+              "id": "12",
+              "name": "sharePointUrl",
+              "value": "={{ $(\"Upload to SharePoint\").item.json.webUrl }}",
+              "type": "string"
+            },
+            {
+              "id": "13",
+              "name": "emailRecipients",
+              "value": "<__PLACEHOLDER_VALUE__compliance-team@company.com, operations@company.com__>",
+              "type": "string"
+            },
+            {
+              "id": "14",
+              "name": "deliveryStatus",
+              "value": "Success",
+              "type": "string"
+            },
+            {
+              "id": "15",
+              "name": "deliveryTimestamp",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4fe0c7b3-65f2-4a89-ada8-9176a99ef193",
+      "name": "Prepare Audit Log",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2480,
+        496
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "sendTo": "<__PLACEHOLDER_VALUE__compliance-team@company.com, operations@company.com__>",
+        "subject": "={{ \"⚠ Compliance Report - Warnings Found - \" + $(\"Calculate Reporting Period\").item.json.reportName }}",
+        "message": "={{ \"<h2>Compliance Report - Warnings Detected</h2>\" +\n\"<p><strong>Report Period:</strong> \" + $(\"Calculate Reporting Period\").item.json.reportStartDate + \" to \" + $(\"Calculate Reporting Period\").item.json.reportEndDate + \"</p>\" +\n\"<p><strong>Total Records Processed:</strong> \" + $(\"Determine Overall Status\").item.json.summary.totalRecords + \"</p>\" +\n\"<p><strong>Validation Results:</strong></p>\" +\n\"<ul>\" +\n\"<li>Passed: \" + $(\"Determine Overall Status\").item.json.summary.passCount + \"</li>\" +\n\"<li>Warnings: \" + $(\"Determine Overall Status\").item.json.summary.warningCount + \"</li>\" +\n\"<li>Requires Review: \" + $(\"Determine Overall Status\").item.json.summary.reviewCount + \"</li>\" +\n\"<li>Exceptions: \" + $(\"Determine Overall Status\").item.json.summary.exceptionCount + \"</li>\" +\n\"</ul>\" +\n\"<p><strong>SharePoint Link:</strong> <a href=\\\"\" + $json.webUrl + \"\\\">\" + $json.name + \"</a></p>\" +\n\"<p>Please review the detailed report for items requiring attention.</p>\" }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "3b16bd1f-dbfe-4f1c-928c-32b5cf5e31c3",
+      "name": "Email - Warning",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2256,
+        496
+      ],
+      "webhookId": "b02eee5c-0565-4475-8d8c-2d32d043205e",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "nWwUlM2BybHVtGCi",
+          "name": "Gmail OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "<__PLACEHOLDER_VALUE__compliance-team@company.com, operations@company.com__>",
+        "subject": "={{ \"✗ URGENT: Compliance Report Failed - \" + $(\"Calculate Reporting Period\").item.json.reportName }}",
+        "message": "={{ \"<h2 style=\\\"color: red;\\\">Compliance Report - FAILED</h2>\" +\n\"<p><strong>Report Period:</strong> \" + $(\"Calculate Reporting Period\").item.json.reportStartDate + \" to \" + $(\"Calculate Reporting Period\").item.json.reportEndDate + \"</p>\" +\n\"<p><strong>Total Records Processed:</strong> \" + $(\"Determine Overall Status\").item.json.summary.totalRecords + \"</p>\" +\n\"<p><strong>Validation Results:</strong></p>\" +\n\"<ul>\" +\n\"<li>Passed: \" + $(\"Determine Overall Status\").item.json.summary.passCount + \"</li>\" +\n\"<li>Failed: \" + $(\"Determine Overall Status\").item.json.summary.failCount + \"</li>\" +\n\"<li>Warnings: \" + $(\"Determine Overall Status\").item.json.summary.warningCount + \"</li>\" +\n\"<li>Requires Review: \" + $(\"Determine Overall Status\").item.json.summary.reviewCount + \"</li>\" +\n\"<li>Exceptions: \" + $(\"Determine Overall Status\").item.json.summary.exceptionCount + \"</li>\" +\n\"</ul>\" +\n\"<p><strong>SharePoint Link:</strong> <a href=\\\"\" + $json.webUrl + \"\\\">\" + $json.name + \"</a></p>\" +\n\"<p style=\\\"color: red;\\\"><strong>IMMEDIATE ACTION REQUIRED:</strong> Critical compliance issues detected. Please review the detailed report immediately.</p>\" }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "e2b85822-fb6a-4303-8090-fbb759f6bc62",
+      "name": "Email - Failed",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2256,
+        688
+      ],
+      "webhookId": "70222cd2-ff38-47b9-9e22-9b2f5d7d2d44",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "nWwUlM2BybHVtGCi",
+          "name": "Gmail OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "table": "ComplianceReportAuditLog",
+        "columns": "runId, reportName, reportPeriodStart, reportPeriodEnd, recordsProcessed, validationPassed, validationFailed, validationWarnings, validationReview, exceptionsFound, overallStatus, sharePointUrl, emailRecipients, deliveryStatus, deliveryTimestamp"
+      },
+      "id": "83f50798-da5f-4494-8aba-23fef0853f31",
+      "name": "Save Audit Log",
+      "type": "n8n-nodes-base.microsoftSql",
+      "typeVersion": 1.1,
+      "position": [
+        2704,
+        496
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Compliance Report Schedule": {
+      "main": [
+        [
+          {
+            "node": "Calculate Reporting Period",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Reporting Period": {
+      "main": [
+        [
+          {
+            "node": "Fetch Compliance Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Compliance Data": {
+      "main": [
+        [
+          {
+            "node": "Run Validation Checks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Validation Checks": {
+      "main": [
+        [
+          {
+            "node": "Determine Overall Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Determine Overall Status": {
+      "main": [
+        [
+          {
+            "node": "Prepare Excel Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Excel Data": {
+      "main": [
+        [
+          {
+            "node": "Convert to Excel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to Excel": {
+      "main": [
+        [
+          {
+            "node": "Upload to SharePoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload to SharePoint": {
+      "main": [
+        [
+          {
+            "node": "Route by Validation Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Validation Status": {
+      "main": [
+        [
+          {
+            "node": "Email - Passed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email - Warning",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email - Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email - Passed": {
+      "main": [
+        [
+          {
+            "node": "Prepare Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Audit Log": {
+      "main": [
+        [
+          {
+            "node": "Save Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email - Warning": {
+      "main": [
+        [
+          {
+            "node": "Prepare Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email - Failed": {
+      "main": [
+        [
+          {
+            "node": "Prepare Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "5c755c31-f29e-4fb6-b0ad-7c439c30470e",
+  "meta": {
+    "instanceId": "508bd08ea0e578cd1d724631f38f106cb4e6ff197483049e7c92500408fcd471"
+  },
+  "nodeGroups": [],
+  "id": "C6XNZxGZpmR9GNyt",
+  "tags": []
+}
